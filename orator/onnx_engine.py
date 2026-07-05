@@ -31,7 +31,7 @@ class AppConfig:
     voice: str = "bf_isabella"
     hotkey_timeout: float = 0.5
     max_text_length: int = None
-    device: str = "cpu"  # ONNX Runtime uses CPU by default
+    device: str = "cpu"  # "cpu" | "cuda" | "coreml"/"mps" | "auto"
     speed: float = 1.0
 
 
@@ -69,33 +69,48 @@ class ONNXTTSEngine:
         self._generation_lock = threading.Lock()
 
     def _get_available_providers(self) -> list:
-        """Get available execution providers in priority order: CoreML > CUDA > CPU"""
+        """Get execution providers honoring the configured device preference.
+
+        `config.device` accepts: "cpu", "cuda", "coreml"/"mps", or "auto"
+        (default). Anything unrecognized falls back to auto priority order
+        CoreML > CUDA > CPU. CPU is always appended as a safety fallback.
+        """
         available_providers = ort.get_available_providers()
         logger.info(f"ONNX Runtime available providers: {available_providers}")
-        
-        # Priority order: CoreML (MPS/Apple Silicon) > CUDA (GPU) > CPU
+
+        device = (self.config.device or "auto").lower()
+
+        if device == "cpu":
+            logger.info("Device preference 'cpu' - forcing CPUExecutionProvider")
+            return ['CPUExecutionProvider']
+
+        if device == "cuda":
+            providers = []
+            if 'CUDAExecutionProvider' in available_providers:
+                providers.append('CUDAExecutionProvider')
+            else:
+                logger.warning("Device 'cuda' requested but CUDAExecutionProvider unavailable; falling back to CPU")
+            providers.append('CPUExecutionProvider')
+            return providers
+
+        if device in {"coreml", "mps"}:
+            providers = []
+            if 'CoreMLExecutionProvider' in available_providers:
+                providers.append('CoreMLExecutionProvider')
+            else:
+                logger.warning("Device 'coreml' requested but CoreMLExecutionProvider unavailable; falling back to CPU")
+            providers.append('CPUExecutionProvider')
+            return providers
+
+        # auto: priority order CoreML (MPS/Apple Silicon) > CUDA (GPU) > CPU
         priority_providers = []
-        
-        # Check for CoreMLExecutionProvider (Apple Silicon/MPS)
         if 'CoreMLExecutionProvider' in available_providers:
             priority_providers.append('CoreMLExecutionProvider')
             logger.info("CoreMLExecutionProvider (MPS) available - using for fast inference")
-        
-        # Check for CUDAExecutionProvider (NVIDIA GPU)
         if 'CUDAExecutionProvider' in available_providers:
             priority_providers.append('CUDAExecutionProvider')
             logger.info("CUDAExecutionProvider (GPU) available")
-        
-        # Always add CPU as fallback
-        if 'CPUExecutionProvider' in available_providers:
-            priority_providers.append('CPUExecutionProvider')
-            logger.info("CPUExecutionProvider available as fallback")
-        
-        if not priority_providers:
-            # Fallback to default if nothing found
-            logger.warning("No execution providers found, using default")
-            priority_providers = ['CPUExecutionProvider']
-        
+        priority_providers.append('CPUExecutionProvider')
         return priority_providers
 
     def initialize_model(self) -> bool:
